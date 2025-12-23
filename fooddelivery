@@ -1,0 +1,329 @@
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
+
+// -------------------- Exceptions --------------------
+class InvalidAmountException extends Exception {
+    public InvalidAmountException(String message) { super(message); }
+}
+
+class RestaurantClosedException extends Exception {
+    public RestaurantClosedException(String message) { super(message); }
+}
+
+class InvalidOrderOperationException extends Exception {
+    public InvalidOrderOperationException(String message) { super(message); }
+}
+
+class PaymentException extends Exception {
+    public PaymentException(String message) { super(message); }
+}
+
+// -------------------- Domain --------------------
+abstract class FoodItem {
+    private final String name;
+    private final BigDecimal price;
+
+    protected FoodItem(String name, BigDecimal price) throws InvalidAmountException {
+        if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new InvalidAmountException("Price must be > 0");
+        }
+        this.name = name;
+        this.price = price;
+    }
+
+    public String getName() { return name; }
+    public BigDecimal getPrice() { return price; }
+
+    // -------------------- CHANGED SITUATION (MAIN) --------------------
+    public static void main(String[] args) {
+        try {
+            // Restoranlar
+            Restaurant pizzaHouse = new Restaurant("Pizza House", 4.8, true);
+            Restaurant closedCafe = new Restaurant("Closed Cafe", 4.0, false);
+
+            // Menyu
+            FoodItem pizza = new Meal("Pizza", new BigDecimal("18.00"));
+            FoodItem fries = new Meal("Fries", new BigDecimal("6.00"));
+            FoodItem lemonade = new Drink("Lemonade", new BigDecimal("3.00"));
+
+            pizzaHouse.addToMenu(pizza);
+            pizzaHouse.addToMenu(fries);
+            pizzaHouse.addToMenu(lemonade);
+
+            Customer ali = new Customer("Ali");
+
+            // 1) Uğurlu ssenari: Sabit endirim + minimum şərt + Cancel axını
+            Order order1 = ali.createOrder(pizzaHouse);
+            order1.addItem(pizza, 1);       // 18.00
+            order1.addItem(fries, 1);       // 6.00
+            order1.addItem(lemonade, 2);    // 6.00  => base: 30.00
+            order1.setDeliveryFee(new BigDecimal("3.50"));
+
+            // 5 AZN endirim, amma yalnız base >= 25 olarsa
+            order1.applyDiscount(Discount.fixed("FIX5", new BigDecimal("5.00"), new BigDecimal("25.00")));
+
+            order1.confirm(); // NEW -> PREPARING
+            System.out.println("Order1 confirmed. Status=" + order1.getStatus());
+            System.out.println("Order1 total=" + order1.totalPrice()); // 30 + 3.5 - 5 = 28.50
+
+            // PREPARING -> CANCELLED (icazəlidir)
+            order1.updateStatus(OrderStatus.CANCELLED);
+            System.out.println("Order1 status after cancel=" + order1.getStatus());
+
+            // Cancel olunandan sonra DELIVERED etməyə çalışaq (qaydasız)
+            try {
+                order1.updateStatus(OrderStatus.DELIVERED);
+            } catch (InvalidOrderOperationException e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+
+            // 2) Uğursuz: Minimum şərti ötmür, totalPrice() error verir
+            try {
+                Order order2 = ali.createOrder(pizzaHouse);
+                order2.addItem(lemonade, 2); // base: 6.00
+                order2.setDeliveryFee(new BigDecimal("1.00"));
+                order2.applyDiscount(Discount.percent("SAVE20", new BigDecimal("20"), new BigDecimal("50.00")));
+                System.out.println("Order2 total=" + order2.totalPrice()); // burada error olmalıdır
+            } catch (PaymentException | InvalidAmountException | RestaurantClosedException e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+
+            // 3) Uğursuz: Boş order confirm
+            try {
+                Order empty = ali.createOrder(pizzaHouse);
+                empty.confirm();
+            } catch (InvalidOrderOperationException | RestaurantClosedException e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+
+            // 4) Uğursuz: Bağlı restorandan order yaratmaq
+            try {
+                ali.createOrder(closedCafe);
+            } catch (RestaurantClosedException e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+
+            // 5) Uğursuz: Mənfi delivery fee
+            try {
+                Order order3 = ali.createOrder(pizzaHouse);
+                order3.addItem(pizza, 1);
+                order3.setDeliveryFee(new BigDecimal("-2.00"));
+            } catch (InvalidAmountException | RestaurantClosedException e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+
+            // 6) Uğursuz: NEW -> DELIVERED (qaydasız status sıçrayışı)
+            try {
+                Order order4 = ali.createOrder(pizzaHouse);
+                order4.addItem(fries, 1);
+                order4.updateStatus(OrderStatus.DELIVERED);
+            } catch (InvalidAmountException | RestaurantClosedException | InvalidOrderOperationException e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+
+        } catch (Exception e) {
+            System.out.println("Unexpected: " + e.getMessage());
+        }
+    }
+}
+
+class Meal extends FoodItem {
+    public Meal(String name, BigDecimal price) throws InvalidAmountException {
+        super(name, price);
+    }
+}
+
+class Drink extends FoodItem {
+    public Drink(String name, BigDecimal price) throws InvalidAmountException {
+        super(name, price);
+    }
+}
+
+class Restaurant {
+    private final String name;
+    private final double rating;   // 1.0 - 5.0
+    private boolean open;
+    private final List<FoodItem> menu = new ArrayList<>();
+
+    public Restaurant(String name, double rating, boolean open) throws InvalidAmountException {
+        if (rating < 1.0 || rating > 5.0) {
+            throw new InvalidAmountException("Rating must be between 1.0 and 5.0");
+        }
+        this.name = name;
+        this.rating = rating;
+        this.open = open;
+    }
+
+    public void addToMenu(FoodItem item) { menu.add(item); }
+
+    public String getName() { return name; }
+    public double getRating() { return rating; }
+    public boolean isOpen() { return open; }
+    public void setOpen(boolean open) { this.open = open; }
+}
+
+class Customer {
+    private final String name;
+
+    public Customer(String name) { this.name = name; }
+
+    public Order createOrder(Restaurant restaurant) throws RestaurantClosedException {
+        if (!restaurant.isOpen()) {
+            throw new RestaurantClosedException("Restaurant is closed");
+        }
+        return new Order(this, restaurant);
+    }
+
+    public String getName() { return name; }
+}
+
+enum OrderStatus { NEW, PREPARING, ON_THE_WAY, DELIVERED, CANCELLED }
+enum DiscountType { PERCENT, FIXED }
+
+class Discount {
+    private final String code;
+    private final DiscountType type;
+    private final BigDecimal value;    // PERCENT: 10 => 10%, FIXED: 3 => 3
+    private final BigDecimal minBase;  // optional
+
+    private Discount(String code, DiscountType type, BigDecimal value, BigDecimal minBase) {
+        this.code = code;
+        this.type = type;
+        this.value = value;
+        this.minBase = minBase;
+    }
+
+    public static Discount percent(String code, BigDecimal percentValue, BigDecimal minBase) {
+        return new Discount(code, DiscountType.PERCENT, percentValue, minBase);
+    }
+
+    public static Discount fixed(String code, BigDecimal amount, BigDecimal minBase) {
+        return new Discount(code, DiscountType.FIXED, amount, minBase);
+    }
+
+    public String getCode() { return code; }
+    public DiscountType getType() { return type; }
+    public BigDecimal getValue() { return value; }
+    public BigDecimal getMinBase() { return minBase; }
+}
+
+class Order {
+    private final Customer customer;
+    private final Restaurant restaurant;
+
+    private final List<OrderItem> items = new ArrayList<>();
+    private BigDecimal deliveryFee = BigDecimal.ZERO;
+    private Discount discount = null;
+    private OrderStatus status = OrderStatus.NEW;
+
+    public Order(Customer customer, Restaurant restaurant) {
+        this.customer = customer;
+        this.restaurant = restaurant;
+    }
+
+    public void addItem(FoodItem item, int quantity) throws InvalidAmountException {
+        if (quantity <= 0) throw new InvalidAmountException("Quantity must be > 0");
+        items.add(new OrderItem(item, quantity));
+    }
+
+    public void setDeliveryFee(BigDecimal fee) throws InvalidAmountException {
+        if (fee == null || fee.compareTo(BigDecimal.ZERO) < 0) {
+            throw new InvalidAmountException("Delivery fee cannot be negative");
+        }
+        this.deliveryFee = fee;
+    }
+
+    public void applyDiscount(Discount discount) throws PaymentException {
+        if (discount == null) {
+            this.discount = null;
+            return;
+        }
+        if (discount.getValue() == null || discount.getValue().compareTo(BigDecimal.ZERO) < 0) {
+            throw new PaymentException("Discount value cannot be negative");
+        }
+        this.discount = discount;
+    }
+
+    public BigDecimal basePrice() {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (OrderItem oi : items) sum = sum.add(oi.lineTotal());
+        return sum;
+    }
+
+    public BigDecimal totalPrice() throws PaymentException {
+        BigDecimal base = basePrice();
+
+        if (discount != null && discount.getMinBase() != null) {
+            if (base.compareTo(discount.getMinBase()) < 0) {
+                throw new PaymentException("Discount conditions not met (minimum order amount)");
+            }
+        }
+
+        BigDecimal discountAmount = BigDecimal.ZERO;
+        if (discount != null) {
+            if (discount.getType() == DiscountType.PERCENT) {
+                discountAmount = base.multiply(discount.getValue())
+                        .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+            } else {
+                discountAmount = discount.getValue();
+            }
+        }
+
+        BigDecimal total = base.add(deliveryFee).subtract(discountAmount);
+        if (total.compareTo(BigDecimal.ZERO) < 0) {
+            throw new PaymentException("Total cannot be negative after discount");
+        }
+        return total;
+    }
+
+    public void confirm() throws InvalidOrderOperationException, RestaurantClosedException {
+        if (items.isEmpty()) throw new InvalidOrderOperationException("Cannot confirm an empty order");
+        if (!restaurant.isOpen()) throw new RestaurantClosedException("Restaurant is closed");
+        updateStatus(OrderStatus.PREPARING);
+    }
+
+    public void updateStatus(OrderStatus newStatus) throws InvalidOrderOperationException {
+        if (newStatus == null) throw new InvalidOrderOperationException("Status cannot be null");
+        if (newStatus == status) return;
+
+        boolean allowed = false;
+        switch (status) {
+            case NEW:
+                allowed = (newStatus == OrderStatus.PREPARING || newStatus == OrderStatus.CANCELLED);
+                break;
+            case PREPARING:
+                allowed = (newStatus == OrderStatus.ON_THE_WAY || newStatus == OrderStatus.CANCELLED);
+                break;
+            case ON_THE_WAY:
+                allowed = (newStatus == OrderStatus.DELIVERED || newStatus == OrderStatus.CANCELLED);
+                break;
+            case DELIVERED:
+            case CANCELLED:
+                allowed = false;
+                break;
+        }
+
+        if (!allowed) {
+            throw new InvalidOrderOperationException("Invalid status change: " + status + " -> " + newStatus);
+        }
+        status = newStatus;
+    }
+
+    public OrderStatus getStatus() { return status; }
+
+    private static class OrderItem {
+        private final FoodItem item;
+        private final int quantity;
+
+        public OrderItem(FoodItem item, int quantity) {
+            this.item = item;
+            this.quantity = quantity;
+        }
+
+        public BigDecimal lineTotal() {
+            return item.getPrice().multiply(BigDecimal.valueOf(quantity));
+        }
+    }
+}
